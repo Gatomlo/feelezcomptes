@@ -76,6 +76,7 @@
   // Formulaire de création d'un nouveau budget : affiché dans une modale plutôt
   // qu'en permanence dans la grille des budgets, pour ne pas alourdir la vue.
   var addEnvelopeModalOpen = false;
+  var addIncomeModalOpen = false;
   var pendingConfirmAction = null;
   var pendingConfirmMessage = '';
   var pendingConfirmExtra = null;
@@ -1498,7 +1499,8 @@
     { id: 'week', title: 'Par semaine', desc: 'Les semaines du mois, la semaine en cours ouverte', icon: 'calendar' },
     { id: 'budget', title: 'Par budget', desc: 'Chaque budget, plus hors budget et revenus', icon: 'grid' },
     { id: 'tag', title: 'Par tag', desc: 'Chaque tag, plus les mouvements sans tag', icon: 'tag' },
-    { id: 'payment', title: 'Par mode de paiement', desc: 'Carte, espèces, virement…', icon: 'card' }
+    { id: 'payment', title: 'Par mode de paiement', desc: 'Carte, espèces, virement…', icon: 'card' },
+    { id: 'planned', title: 'Planifiés', desc: 'Toutes les dépenses planifiées, tous mois confondus', icon: 'calendar' }
   ];
   function activeFilterCount() {
     return (movementTypeFilter !== 'all' ? 1 : 0) + (filterEnvelopeId ? 1 : 0) + (filterTagId ? 1 : 0) + (filterPaymentId ? 1 : 0);
@@ -1524,6 +1526,22 @@
         '<span class="grp-right">' + right + '</span>' + svg('chevD', 18, 'chev') + '</summary>' +
       '<div class="grp-body">' + (moves.length ? '<div class="mv-list">' + moves.map(function (m) { return moveRowHtml(m, ctx); }).join('') + '</div>' : '<p class="empty-note">Aucun mouvement.</p>') + '</div>' +
       '</details>';
+  }
+  // Tous les planifiés (tous mois), du plus proche au plus lointain, avec leurs budgets
+  // (récurrents et ponctuels de n'importe quel mois) pour l'affichage.
+  function allPlannedMoves() {
+    var out = [];
+    Object.keys(state.months).forEach(function (k) {
+      (state.months[k].movements || []).forEach(function (mv) { if (mv.planned) out.push(mv); });
+    });
+    return out.sort(function (a, b) { return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0); });
+  }
+  function plannedCtx(ctx) {
+    var envs = {};
+    state.recurring.envelopes.forEach(function (e) { envs[e.id] = e; });
+    Object.keys(state.months).forEach(function (k) { (state.months[k].ephemeralEnvelopes || []).forEach(function (e) { envs[e.id] = e; }); });
+    Object.keys(ctx.envById).forEach(function (id) { envs[id] = ctx.envById[id]; });
+    return Object.assign({}, ctx, { envById: envs });
   }
   function countLabel(n) { return n + (n > 1 ? ' mouvements' : ' mouvement'); }
   function renderMovementsPage(view) {
@@ -1580,6 +1598,18 @@
       });
       var noTag = moves.filter(function (m) { return !m.tagId; });
       groups.push({ key: 'grp-t-none', title: 'Sans tag', meta: countLabel(noTag.length), color: 'var(--line-strong)', right: signedFmt(signedTotal(noTag)), moves: noTag });
+    } else if (movementGroupBy === 'planned') {
+      ctx = plannedCtx(ctx);
+      var plAll = allPlannedMoves(), plToday = todayISO();
+      var plDue = plAll.filter(function (m) { return m.date <= plToday; });
+      var plSoon = plAll.filter(function (m) { return m.date > plToday; });
+      function plSum(list) { return fmt(list.reduce(function (t, m) { return t + m.amount; }, 0)); }
+      // Pas d'accordéon ici : tout ce qui est planifié reste visible d'un coup.
+      function plSection(title, list) {
+        return '<div class="block-head"><h2>' + title + '</h2><span class="grp-total">' + countLabel(list.length) + ' · ' + plSum(list) + '</span></div>' + moveListHtml(list, ctx, '');
+      }
+      if (!plAll.length) return html + '<p class="empty-card">Aucune dépense planifiée.</p>';
+      return html + (plDue.length ? plSection('À confirmer', plDue) : '') + (plSoon.length ? plSection('À venir', plSoon) : '');
     } else if (movementGroupBy === 'payment') {
       state.recurring.paymentMethods.forEach(function (p) {
         var list = moves.filter(function (m) { return m.paymentMethodId === p.id; });
@@ -1701,7 +1731,7 @@
     return weeks[w] != null ? isoOf(weekStartDateOfIndex(weeks[w])) : todayISO();
   }
   function renderMovementSheet(view) {
-    var mv = editingMovementId ? view.allMovements.find(function (m) { return m.id === editingMovementId; }) : null;
+    var mv = editingMovementId ? (view.allMovements.find(function (m) { return m.id === editingMovementId; }) || findMovement(editingMovementId)) : null;
     var isInc = !!(mv && mv.type === 'income');
     var envId = mv ? mv.envelopeId : defaultEnvelopeId(view);
     var tagId = mv ? mv.tagId : null;
@@ -1987,10 +2017,8 @@
         '</div>';
     }).join('') : '<p class="empty-note">Aucun revenu récurrent pour l’instant.</p>';
     html += '</div>';
-    html += '<form class="add-row" data-form="add-income">' +
-      '<input type="text" name="name" placeholder="Salaire, allocations…" required maxlength="60">' +
-      '<input type="number" name="amount" placeholder="Montant" step="0.01" min="0" required>' +
-      '<button type="submit" class="btn-add">+ Ajouter</button></form>';
+    html += '<button type="button" class="btn-add" data-action="open-add-income-modal">+ Ajouter un revenu</button>';
+    html += renderAddIncomeModal();
     html += '</div></details></section>';
     return html;
   }
@@ -2097,6 +2125,24 @@
     return '<article class="envelope-card envelope-card-add">' +
       '<button type="button" class="btn-add" data-action="open-add-envelope-modal">+ Créer un budget</button>' +
       '</article>';
+  }
+
+  function renderAddIncomeModal() {
+    if (!addIncomeModalOpen) return '';
+    return '<dialog class="modal" id="add-income-modal">' +
+      '<div class="modal-form">' +
+        '<h3 class="card-title">Nouveau revenu</h3>' +
+        '<form data-form="add-income" class="add-envelope-form">' +
+        '<input type="text" name="name" placeholder="Salaire, allocations…" required maxlength="60">' +
+        '<input type="number" name="amount" placeholder="Montant" step="0.01" min="0" required>' +
+        '<label class="fixed-check-row"><input type="checkbox" name="ephemeral"><span class="fixed-check-name">Uniquement pour ce mois-ci</span></label>' +
+        '<div class="modal-actions">' +
+          '<button type="button" class="btn-secondary" data-action="close-add-income-modal">Annuler</button>' +
+          '<button type="submit" class="btn-add">+ Ajouter</button>' +
+        '</div>' +
+        '</form>' +
+      '</div>' +
+    '</dialog>';
   }
 
   function renderAddEnvelopeModal() {
@@ -2365,6 +2411,7 @@
       if (e.target.id === 'confirm-dialog') pendingConfirmAction = null;
       if (e.target.id === 'icon-modal') iconModalTarget = null;
       if (e.target.id === 'add-envelope-modal') addEnvelopeModalOpen = false;
+      if (e.target.id === 'add-income-modal') addIncomeModalOpen = false;
       if (e.target.id === 'movement-modal') editingMovementId = null;
       if (openSheet === e.target.id) openSheet = null;
       e.target.close();
@@ -2603,6 +2650,19 @@
       iconModalTarget = null;
       var dlgIcon2 = document.getElementById('icon-modal');
       if (dlgIcon2) dlgIcon2.close();
+      return;
+    }
+    if (action === 'open-add-income-modal') {
+      addIncomeModalOpen = true;
+      render();
+      var dlgAddInc = document.getElementById('add-income-modal');
+      if (dlgAddInc) dlgAddInc.showModal();
+      return;
+    }
+    if (action === 'close-add-income-modal') {
+      addIncomeModalOpen = false;
+      var dlgAddInc2 = document.getElementById('add-income-modal');
+      if (dlgAddInc2) dlgAddInc2.close();
       return;
     }
     if (action === 'open-add-envelope-modal') {
@@ -2936,7 +2996,14 @@
     if (type === 'add-income') {
       var name = (fd.get('name') || '').toString().trim();
       var amount = parseFloat(fd.get('amount'));
-      if (name && !Number.isNaN(amount)) mutate(function () { addIncome(name, amount, selectedMonthKey); });
+      if (name && !Number.isNaN(amount)) {
+        var onlyMonth = !!fd.get('ephemeral');
+        mutate(function () {
+          addIncome(name, amount, selectedMonthKey);
+          addIncomeModalOpen = false;
+          if (onlyMonth) state.recurring.incomes[state.recurring.incomes.length - 1].endMonth = monthKeyAdd(selectedMonthKey, 1);
+        });
+      }
     } else if (type === 'add-fixed') {
       name = (fd.get('name') || '').toString().trim();
       amount = parseFloat((fd.get('amount') || '').toString().replace(',', '.'));
