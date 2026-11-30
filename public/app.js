@@ -344,6 +344,7 @@
 
   // Dépassement reporté de la semaine précédente, hors prêts/couvertures de dernière semaine.
   function envCarryIn(env, w) {
+    if (env.monthly) return 0;
     var last = w === env.weeks.length - 1;
     return Math.max(0, env.weeks[w] - env.effectiveWeeks[w] - (last ? (env.lent || 0) : 0) + (last ? (env.covered || 0) : 0));
   }
@@ -434,7 +435,13 @@
           .reduce(function (s, m) { return s + m.amount; }, 0);
       });
       var plannedEnvTotal = plannedByWeek.reduce(function (a, b) { return a + b; }, 0);
-      return { id: env.id, name: env.name, icon: env.icon || DEFAULT_ICON, amount: amount, weeksCount: weeksCount, weeks: weeks, effectiveWeeks: effectiveWeeks, committedByWeek: committedByWeek, movements: allMovements.filter(function (m) { return m.envelopeId === env.id; }), spentByWeek: spentByWeek, plannedByWeek: plannedByWeek, plannedTotal: plannedEnvTotal, spentTotal: spentTotal, remaining: amount - spentTotal - plannedEnvTotal, ephemeral: !!isEphemeral };
+      // Enveloppe mensuelle : pas de découpage par semaine. Chaque semaine voit le même reste
+      // global (montant − tout ce qui est dépensé ou planifié dans le mois), sans report.
+      if (env.monthly) {
+        var committedAll = committedByWeek.reduce(function (a, b) { return a + b; }, 0);
+        effectiveWeeks = committedByWeek.map(function (c) { return amount - (committedAll - c); });
+      }
+      return { id: env.id, name: env.name, icon: env.icon || DEFAULT_ICON, amount: amount, weeksCount: weeksCount, weeks: weeks, effectiveWeeks: effectiveWeeks, committedByWeek: committedByWeek, movements: allMovements.filter(function (m) { return m.envelopeId === env.id; }), spentByWeek: spentByWeek, plannedByWeek: plannedByWeek, plannedTotal: plannedEnvTotal, spentTotal: spentTotal, remaining: amount - spentTotal - plannedEnvTotal, ephemeral: !!isEphemeral, monthly: !!env.monthly };
     }
     var envelopes = st.recurring.envelopes.filter(function (env) {
       return isActiveInMonth(env, key) && (monthData.removedEnvelopes || []).indexOf(env.id) === -1;
@@ -447,7 +454,8 @@
     (function () {
       var L = weeksCount - 1;
       if (L < 0) return;
-      var real = envelopes.filter(function (e) { return !e.ephemeral; });
+      var real = envelopes.filter(function (e) { return !e.ephemeral && !e.monthly; });
+      envelopes.forEach(function (e) { e.covered = 0; e.lent = 0; e.coveredBy = []; e.lentTo = []; });
       real.forEach(function (e) { e.covered = 0; e.lent = 0; e.coveredBy = []; e.lentTo = []; });
       real.forEach(function (e) {
         var need = e.committedByWeek[L] - e.effectiveWeeks[L];
@@ -517,7 +525,7 @@
     if (i < 0 || j < 0) return;
     var t = list[i]; list[i] = list[j]; list[j] = t;
   }
-  function addEnvelope(name, amount, icon) { state.recurring.envelopes.push({ id: uid('env'), name: name, amount: amount, icon: icon || DEFAULT_ICON, startMonth: null, endMonth: null }); }
+  function addEnvelope(name, amount, icon, monthly) { state.recurring.envelopes.push({ id: uid('env'), name: name, amount: amount, icon: icon || DEFAULT_ICON, startMonth: null, endMonth: null, monthly: !!monthly }); }
   // Arrête ce budget à partir de ce mois (les mois passés restent inchangés) —
   // même logique que endIncome/endFixed.
   function endEnvelope(key, id) { var it = state.recurring.envelopes.find(function (e) { return e.id === id; }); if (it) it.endMonth = key; }
@@ -528,14 +536,20 @@
     if (m.removedEnvelopes.indexOf(id) === -1) m.removedEnvelopes.push(id);
   }
   function setEnvelopeIcon(id, icon) { var it = state.recurring.envelopes.find(function (e) { return e.id === id; }); if (it) it.icon = icon; }
+  function setEnvelopeMonthly(key, id, isEph, on) {
+    var it = isEph
+      ? ((state.months[key] && state.months[key].ephemeralEnvelopes) || []).find(function (e) { return e.id === id; })
+      : state.recurring.envelopes.find(function (e) { return e.id === id; });
+    if (it) it.monthly = !!on;
+  }
   function renameEnvelope(id, name) { var it = state.recurring.envelopes.find(function (e) { return e.id === id; }); if (it) it.name = name; }
   function setEnvelopeColor(id, color) { var it = state.recurring.envelopes.find(function (e) { return e.id === id; }); if (it) it.color = color; }
 
   // Budgets éphémères : n'existent que pour un seul mois, jamais dans state.recurring.
-  function addEphemeralEnvelope(key, name, amount, icon) {
+  function addEphemeralEnvelope(key, name, amount, icon, monthly) {
     var m = ensureMonth(key);
     if (!m.ephemeralEnvelopes) m.ephemeralEnvelopes = [];
-    m.ephemeralEnvelopes.push({ id: uid('eph'), name: name, amount: amount, icon: icon || DEFAULT_ICON });
+    m.ephemeralEnvelopes.push({ id: uid('eph'), name: name, amount: amount, icon: icon || DEFAULT_ICON, monthly: !!monthly });
   }
   function removeEphemeralEnvelope(key, id) {
     var m = state.months[key];
@@ -1396,17 +1410,18 @@
 
     var weekChips = '';
     for (var i = 0; i < view.weeksCount; i++) {
-      var alloc = view.envelopes.reduce(function (s, e) { return s + e.effectiveWeeks[i]; }, 0);
-      var spent = view.envelopes.reduce(function (s, e) { return s + e.spentByWeek[i]; }, 0);
+      var alloc = view.envelopes.reduce(function (s, e) { return e.monthly ? s : s + e.effectiveWeeks[i]; }, 0);
+      var spent = view.envelopes.reduce(function (s, e) { return e.monthly ? s : s + e.spentByWeek[i]; }, 0);
       weekChips += '<button type="button" class="week-chip' + (i === w ? ' sel' : '') + (i === cur ? ' now' : '') + '" data-action="pick-week" data-idx="' + i + '" aria-pressed="' + (i === w) + '" aria-label="Semaine ' + (i + 1) + ', ' + weekRangeLabel(selectedMonthKey, i) + '">' +
         '<span>S' + (i + 1) + '</span><span class="week-chip-date">' + weekRangeLabel(selectedMonthKey, i).split('-')[0] + '</span><span class="week-chip-bar"><span style="width:' + pct(spent, alloc) + '%"></span></span></button>';
     }
 
     var monthMode = budgetMode === 'month';
     var ranked = view.envelopes.map(function (env) {
-      var a = monthMode ? env.amount : env.effectiveWeeks[w], s = monthMode ? env.spentTotal : env.spentByWeek[w], p = monthMode ? env.amount : env.weeks[w];
-      var pl = monthMode ? env.plannedTotal : env.plannedByWeek[w];
-      return { env: env, alloc: a, spent: s, planned: pl, plan: p, report: monthMode ? 0 : envCarryIn(env, w), covered: monthMode || w !== env.weeks.length - 1 ? 0 : (env.covered || 0), lent: monthMode || w !== env.weeks.length - 1 ? 0 : (env.lent || 0), coveredBy: env.coveredBy || [], lentTo: env.lentTo || [], ratio: a > 0 ? (s + pl) / a : (s + pl > 0 ? 99 : 0) };
+      var mm = monthMode || env.monthly;
+      var a = mm ? env.amount : env.effectiveWeeks[w], s = mm ? env.spentTotal : env.spentByWeek[w], p = mm ? env.amount : env.weeks[w];
+      var pl = mm ? env.plannedTotal : env.plannedByWeek[w];
+      return { env: env, alloc: a, spent: s, planned: pl, plan: p, report: mm ? 0 : envCarryIn(env, w), covered: mm || w !== env.weeks.length - 1 ? 0 : (env.covered || 0), lent: mm || w !== env.weeks.length - 1 ? 0 : (env.lent || 0), coveredBy: env.coveredBy || [], lentTo: env.lentTo || [], ratio: a > 0 ? (s + pl) / a : (s + pl > 0 ? 99 : 0) };
     });
     var shown = showAllBudgets ? ranked : ranked.slice(0, 6);
     var tiles = shown.map(function (r) {
@@ -1457,13 +1472,15 @@
     var env = view.envelopes.find(function (e) { return e.id === budgetDetailId; });
     if (!env) return renderHomePage(view);
     var w = activeWeek(view);
-    var alloc = env.effectiveWeeks[w], spent = env.spentByWeek[w], plannedW = env.plannedByWeek[w], rem = alloc - spent - plannedW, over = rem < 0;
+    var mo = !!env.monthly;
+    var alloc = mo ? env.amount : env.effectiveWeeks[w], spent = mo ? env.spentTotal : env.spentByWeek[w], plannedW = mo ? env.plannedTotal : env.plannedByWeek[w], rem = alloc - spent - plannedW, over = rem < 0;
     var dash = (pct(spent, alloc) / 100 * 414.7).toFixed(1);
     var maxRatio = Math.max.apply(null, env.weeks.map(function (_, i) { return env.effectiveWeeks[i] > 0 ? env.spentByWeek[i] / env.effectiveWeeks[i] : 0; }).concat([1]));
+    var maxSpent = Math.max.apply(null, env.spentByWeek.concat([0.01]));
     var bars = env.weeks.map(function (_, i) {
       var a = env.effectiveWeeks[i], s = env.spentByWeek[i];
-      var h = a > 0 ? Math.max(4, s / a / maxRatio * 100) : (s > 0 ? 100 : 4);
-      var cls = s > a ? ' over' : (s > 0 ? (i === w ? ' sel' : ' used') : '');
+      var h = mo ? Math.max(4, s / maxSpent * 100) : (a > 0 ? Math.max(4, s / a / maxRatio * 100) : (s > 0 ? 100 : 4));
+      var cls = mo ? (s > 0 ? ' used' : '') : (s > a ? ' over' : (s > 0 ? (i === w ? ' sel' : ' used') : ''));
       return '<button type="button" class="wbar" data-action="pick-week" data-idx="' + i + '" aria-label="Semaine ' + (i + 1) + ' : ' + fmt(s) + ' sur ' + fmt(a) + '">' +
         '<span class="wbar-val">' + (s ? fmt(s).replace(/\s?€/, '') : '') + '</span>' +
         '<span class="wbar-fill' + cls + '" style="height:' + h.toFixed(1) + '%"></span>' +
@@ -1472,22 +1489,22 @@
     var ctx = moveCtx(view);
     return '<div class="detail-head">' +
         '<button type="button" class="round-btn lg" data-action="nav-dashboard" aria-label="Retour">' + svg('chevL', 20) + '</button>' +
-        '<h1 class="detail-title"><span class="ibox sm" style="--c:' + tagColor(env.id) + '"><span class="emo">' + env.icon + '</span></span>' + esc(env.name) + (env.ephemeral ? '<span class="pill-soft">ponctuel</span>' : '') + '</h1>' +
+        '<h1 class="detail-title"><span class="ibox sm" style="--c:' + tagColor(env.id) + '"><span class="emo">' + env.icon + '</span></span>' + esc(env.name) + (env.ephemeral ? '<span class="pill-soft">ponctuel</span>' : '') + (env.monthly ? '<span class="pill-soft">mensuel</span>' : '') + '</h1>' +
         '<button type="button" class="round-btn lg" data-action="next-budget" aria-label="Budget suivant">' + svg('chevR', 20) + '</button>' +
       '</div>' +
       '<section class="card ring-card">' +
         '<div class="ring"><svg viewBox="0 0 160 160" aria-hidden="true"><circle cx="80" cy="80" r="66" class="ring-track"/><circle cx="80" cy="80" r="66" class="ring-fill' + (over ? ' over' : '') + '" stroke-dasharray="' + dash + ' 415" transform="rotate(-90 80 80)"/></svg>' +
           '<span class="ring-center"><b>' + fmt(rem) + '</b><span>' + (over ? 'dépassé' : 'restants') + '</span></span></div>' +
-        '<div class="ring-facts"><span class="muted-sm">Semaine ' + (w + 1) + ' · ' + weekRangeLabel(selectedMonthKey, w) + '</span>' +
-          '<div class="fact"><span>Prévu</span><b>' + fmt(env.weeks[w]) + '</b></div>' +
+        '<div class="ring-facts"><span class="muted-sm">' + (mo ? 'Enveloppe du mois' : 'Semaine ' + (w + 1) + ' · ' + weekRangeLabel(selectedMonthKey, w)) + '</span>' +
+          '<div class="fact"><span>Prévu</span><b>' + fmt(mo ? env.amount : env.weeks[w]) + '</b></div>' +
           (envCarryIn(env, w) > 0.004 ? '<div class="fact report"><span>Report S' + w + '</span><b>−' + fmt(envCarryIn(env, w)) + '</b></div>' : '') +
           (w === env.weeks.length - 1 && env.covered > 0.004 ? '<div class="fact"><span>Couvert par ' + esc(env.coveredBy.join(', ')) + '</span><b>+' + fmt(env.covered) + '</b></div>' : '') +
           (w === env.weeks.length - 1 && env.lent > 0.004 ? '<div class="fact report"><span>Prêté à ' + esc(env.lentTo.join(', ')) + '</span><b>−' + fmt(env.lent) + '</b></div>' : '') +
           '<div class="fact"><span>Dépensé</span><b>' + fmt(spent) + '</b></div>' +
           (plannedW > 0 ? '<div class="fact"><span>Planifié</span><b>' + fmt(plannedW) + '</b></div>' : '') +
-          '<div class="fact sep"><span>Mois</span><b>' + fmt(env.spentTotal) + (env.plannedTotal > 0 ? ' + ' + fmt(env.plannedTotal) + ' planifiés' : '') + ' / ' + fmt(env.amount) + '</b></div>' +
+          (mo ? '' : '<div class="fact sep"><span>Mois</span><b>' + fmt(env.spentTotal) + (env.plannedTotal > 0 ? ' + ' + fmt(env.plannedTotal) + ' planifiés' : '') + ' / ' + fmt(env.amount) + '</b></div>') +
         '</div></section>' +
-      '<section class="card"><div class="block-head"><h2>Par semaine</h2><span class="muted-sm">touche une semaine</span></div>' +
+      '<section class="card"><div class="block-head"><h2>' + (mo ? 'Dépensé par semaine' : 'Par semaine') + '</h2><span class="muted-sm">' + (mo ? '' : 'touche une semaine') + '</span></div>' +
         '<div class="wbars" style="--n:' + env.weeks.length + '">' + bars + '</div></section>' +
       '<section class="block"><div class="block-head"><h2>Mouvements du mois</h2>' +
         '<button type="button" class="link" data-action="goto-settings" data-section="settings-budgets">Régler le budget</button></div>' +
@@ -1621,8 +1638,8 @@
       var cur = currentWeekIndex(view);
       for (var i = 0; i < view.weeksCount; i++) {
         var wl = moves.filter(function (m) { return m.weekIndex === i; });
-        var alloc = view.envelopes.reduce(function (s, e) { return s + e.effectiveWeeks[i]; }, 0);
-        var spent = view.envelopes.reduce(function (s, e) { return s + e.spentByWeek[i]; }, 0);
+        var alloc = view.envelopes.reduce(function (s, e) { return e.monthly ? s : s + e.effectiveWeeks[i]; }, 0);
+        var spent = view.envelopes.reduce(function (s, e) { return e.monthly ? s : s + e.spentByWeek[i]; }, 0);
         groups.push({ key: 'grp-w-' + selectedMonthKey + '-' + i, title: 'Semaine ' + (i + 1), meta: weekRangeLabel(selectedMonthKey, i) + ' · ' + countLabel(wl.length),
           color: i === cur ? 'var(--accent)' : 'var(--peach)', right: '<span class="' + (spent > alloc ? 'neg' : '') + '">' + fmt(spent) + '</span><small>/ ' + fmt(alloc) + '</small>', moves: wl, isCur: i === cur });
       }
@@ -2114,7 +2131,8 @@
       (colorGridOpenFor === 'env-' + env.id ? renderColorGrid(tagColor(env.id, monthKey), eph ? 'set-ephemeral-envelope-color-swatch' : 'set-envelope-color-swatch', env.id) : '') +
       '<div class="envelope-amount-row"><span class="field-label">Budget du mois' + (eph ? ' (éphémère)' : '') + '</span>' +
       '<input type="number" step="0.01" min="0" class="amount-input" value="' + env.amount + '" data-field="envelope-amount" data-id="' + env.id + '"' + ephAttr + '></div>' +
-      '<div class="week-list">' + weekRows + '</div>' +
+      '<label class="fixed-check-row" style="margin-top:8px"><input type="checkbox" data-field="envelope-monthly" data-id="' + env.id + '"' + ephAttr + (env.monthly ? ' checked' : '') + '><span class="fixed-check-name">Enveloppe mensuelle (sans découpage par semaine)</span></label>' +
+      (env.monthly ? '' : '<div class="week-list">' + weekRows + '</div>') +
       '</div></article>';
   }
 
@@ -2156,6 +2174,7 @@
         '<input type="text" name="name" placeholder="Nom du budget (Courses, Loisirs…)" required maxlength="40">' +
         '<input type="number" name="amount" placeholder="Budget mensuel" step="0.01" min="0" required>' +
         '<label class="fixed-check-row"><input type="checkbox" name="ephemeral"><span class="fixed-check-name">Uniquement pour ce mois-ci (éphémère)</span></label>' +
+        '<label class="fixed-check-row"><input type="checkbox" name="monthly"><span class="fixed-check-name">Enveloppe mensuelle (sans découpage par semaine)</span></label>' +
         '<div class="modal-actions">' +
           '<button type="button" class="btn-secondary" data-action="close-add-envelope-modal">Annuler</button>' +
           '<button type="submit" class="btn-add">+ Créer un budget</button>' +
@@ -2789,6 +2808,10 @@
       }
       return;
     }
+    if (field === 'envelope-monthly') {
+      mutate(function () { setEnvelopeMonthly(selectedMonthKey, id, isEphemeral, el.checked); });
+      return;
+    }
     if (field === 'envelope-color') {
       if (isEphemeral) {
         mutate(function () { setEphemeralEnvelopeColor(selectedMonthKey, id, el.value); });
@@ -3013,11 +3036,12 @@
       amount = parseFloat(fd.get('amount'));
       var icon = (fd.get('icon') || '').toString() || DEFAULT_ICON;
       var isEphemeralNew = fd.get('ephemeral') === 'on';
+      var isMonthlyNew = fd.get('monthly') === 'on';
       if (name && !Number.isNaN(amount)) {
         if (isEphemeralNew) {
-          mutate(function () { addEphemeralEnvelope(selectedMonthKey, name, amount, icon); addEnvelopeModalOpen = false; });
+          mutate(function () { addEphemeralEnvelope(selectedMonthKey, name, amount, icon, isMonthlyNew); addEnvelopeModalOpen = false; });
         } else {
-          mutate(function () { addEnvelope(name, amount, icon); addEnvelopeModalOpen = false; });
+          mutate(function () { addEnvelope(name, amount, icon, isMonthlyNew); addEnvelopeModalOpen = false; });
         }
       }
     } else if (type === 'add-tag') {
