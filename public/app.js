@@ -1426,18 +1426,18 @@
     var shown = showAllBudgets ? ranked : ranked.slice(0, 6);
     var tiles = shown.map(function (r) {
       // Dispo = prévu de la semaine − dépassement reporté de la semaine précédente ;
-      // grand chiffre = reste réel (dispo − dépensé − planifié) ; jauge = dépensé (plein)
-      // puis planifié (hachuré) sur le dispo.
+      // grand chiffre = reste réel (départ − dépensé − planifié) ; jauge = dépensé (plein)
+      // puis planifié (hachuré) sur le départ.
       var rem = r.alloc - r.spent - r.planned, over = rem < 0;
       var gauge = r.alloc > 0 ? pct(r.spent, r.alloc) : (r.spent > 0 || r.report ? 100 : 0);
       var plGauge = r.planned > 0 ? (r.alloc > 0 ? Math.min(100 - gauge, pct(r.planned, r.alloc)) : 0) : 0;
-      return '<button type="button" class="budget-tile' + (over ? ' over' : '') + '" data-action="open-budget" data-id="' + r.env.id + '" aria-label="' + esc(r.env.name) + ' : ' + (over ? 'dépassé de ' + fmtShort(-rem) : 'reste ' + fmtShort(rem)) + ', disponible ' + fmtShort(r.alloc) + ' sur ' + fmtShort(r.plan) + ' prévus, ' + fmtShort(r.spent) + ' dépensés' + (r.planned > 0 ? ', ' + fmtShort(r.planned) + ' planifiés' : '') + '">' +
+      return '<button type="button" class="budget-tile' + (over ? ' over' : '') + '" data-action="open-budget" data-id="' + r.env.id + '" aria-label="' + esc(r.env.name) + ' : ' + (over ? 'dépassé de ' + fmtShort(-rem) : 'reste ' + fmtShort(rem)) + ', départ ' + fmtShort(r.alloc) + ' sur ' + fmtShort(r.plan) + ' prévus, ' + fmtShort(r.spent) + ' dépensés' + (r.planned > 0 ? ', ' + fmtShort(r.planned) + ' planifiés' : '') + '">' +
         '<span class="budget-tile-head"><span class="ibox sm" style="--c:' + tagColor(r.env.id) + '"><span class="emo">' + r.env.icon + '</span></span>' +
         '<span class="budget-tile-name">' + esc(r.env.name) + '</span></span>' +
         '<span class="tile-ratio"><b>' + fmtShort(rem) + '</b></span>' +
         '<span class="bar"><span style="width:' + gauge.toFixed(1) + '%"></span>' + (plGauge > 0 ? '<i class="bar-planned" style="left:' + gauge.toFixed(1) + '%;width:' + plGauge.toFixed(1) + '%"></i>' : '') + '</span>' +
         '<span class="tile-foot-row">' + (monthMode ? '<span class="tile-foot">sur <b>' + fmtShort(r.plan) + '</b></span>'
-          : '<span class="tile-foot">dispo <b' + (r.report ? ' class="cut"' : '') + '>' + fmtShort(r.alloc).replace(/\s*€$/, '') + '</b>/' + fmtShort(r.plan) + '</span>') +
+          : '<span class="tile-foot">départ <b' + (r.report ? ' class="cut"' : '') + '>' + fmtShort(r.alloc).replace(/\s*€$/, '') + '</b>/' + fmtShort(r.plan) + '</span>') +
         (r.planned > 0 ? '<span class="tile-planned" title="Planifié">' + svg('calendar', 12) + fmtShort(r.planned) + '</span>' : '') + '</span>' +
         (r.covered > 0.004 ? '<span class="tile-foot">couvert : ' + fmtShort(r.covered) + ' (' + esc(r.coveredBy.join(', ')) + ')</span>' : '') +
         (r.lent > 0.004 ? '<span class="tile-foot">prêté : ' + fmtShort(r.lent) + ' (' + esc(r.lentTo.join(', ')) + ')</span>' : '') +
@@ -1460,7 +1460,7 @@
       '<section class="block"><div class="block-head"><h2>Budgets' + infoBtn('budgets', 'Explication des cartes budget') + '</h2>' +
         '<span class="seg" role="group" aria-label="Période des budgets"><button type="button" data-action="budget-mode" data-mode="week" aria-pressed="' + !monthMode + '">Semaine</button><button type="button" data-action="budget-mode" data-mode="month" aria-pressed="' + monthMode + '">Mois</button></span></div>' +
       '<p class="block-sub">' + (monthMode ? 'Reste sur le mois' : weekRangeLabel(selectedMonthKey, w).replace('-', ' → ')) + '</p>' +
-        infoText('budgets', '<b>Grand chiffre</b> : ce qu’il reste réellement à dépenser cette semaine (dispo − dépensé).<br><b>Dispo / prévu</b> : le prévu de la semaine, diminué du dépassement de la semaine précédente (en rouge quand il y a un report). En dernière semaine, un dépassement est prélevé sur les autres budgets qui ont encore du reste.<br><b>Jauge</b> : dépensé par rapport au dispo.<br>En vue <b>Mois</b> : reste du budget sur tout le mois.') +
+        infoText('budgets', '<b>Grand chiffre</b> : ce qu’il reste réellement à dépenser cette semaine (départ − dépensé).<br><b>Départ / prévu</b> : le départ est le prévu de la semaine, diminué du dépassement de la semaine précédente (en rouge quand il y a un report). En dernière semaine, un dépassement est prélevé sur les autres budgets qui ont encore du reste.<br><b>Jauge</b> : dépensé par rapport au départ.<br>En vue <b>Mois</b> : reste du budget sur tout le mois.') +
         budgetsBlock + '</section>' +
       '<section class="block"><div class="block-head"><h2>' + (w === cur ? 'Cette semaine' : 'Semaine ' + (w + 1)) + '</h2>' +
         '<button type="button" class="link" data-action="nav-movements">Tout voir</button></div>' +
