@@ -78,6 +78,18 @@ self.addEventListener('push', function (e) {
   }));
 });
 
+// Le navigateur a renouvelé l'abonnement : on se réabonne et on prévient le serveur (sinon l'app le fera à sa prochaine ouverture).
+self.addEventListener('pushsubscriptionchange', function (e) {
+  e.waitUntil(fetch('api/push/key', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (k) {
+    if (!k.enabled) return;
+    var raw = atob((k.key + '='.repeat((4 - k.key.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+    var key = new Uint8Array(raw.length); for (var i = 0; i < raw.length; i++) key[i] = raw.charCodeAt(i);
+    return (e.newSubscription ? Promise.resolve(e.newSubscription) : self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })).then(function (sub) {
+      return fetch('api/push/subscribe', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sub.toJSON()) });
+    });
+  }).catch(function () {}));
+});
+
 function openApp(query) {
   var target = new URL(self.registration.scope);
   target.search = query || '';

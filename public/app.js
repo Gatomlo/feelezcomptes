@@ -1019,6 +1019,7 @@
       if (!isAuthenticated) { render(); return; }
       if (state) { render(); handleLaunchAction(); }
       startPolling();
+      resyncPush();
       return pullState().then(handleLaunchAction);
     }).catch(function () {
       // Pas de réseau : on ouvre la copie gardée sur l'appareil.
@@ -2292,6 +2293,37 @@
     for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
     return out;
   }
+  // À chaque ouverture (session connue) : renvoie l'abonnement au serveur (base restaurée, appareil renouvelé) et le
+  // recrée en silence si le navigateur l'a perdu alors que l'autorisation reste accordée. Ne demande jamais rien ;
+  // une coupure voulue (« Désactiver ») est mémorisée et respectée.
+  var PUSH_FLAG = 'fl-push-on';
+  function resyncPush() {
+    if (!pushSupported() || Notification.permission !== 'granted') return;
+    var wasOn = false; try { wasOn = localStorage.getItem(PUSH_FLAG) === '1'; } catch (e) {}
+    swReady().then(function (reg) {
+      return apiFetch('/api/push/key').then(function (r) { return r.json(); }).then(function (k) {
+        if (!k.enabled) return;
+        var want = urlB64ToBytes(k.key);
+        var replaced = false;
+        return reg.pushManager.getSubscription().then(function (sub) {
+          var have = sub && sub.options && sub.options.applicationServerKey;
+          if (sub && have && (have.byteLength !== want.length || new Uint8Array(have).some(function (b, i) { return b !== want[i]; }))) {
+            replaced = true; // clés du serveur changées : on repart d'un abonnement neuf
+            return sub.unsubscribe().then(function () { return null; });
+          }
+          return sub;
+        }).then(function (sub) {
+          if (sub) return sub;
+          if (!wasOn && !replaced) return null; // jamais activé (ou coupé) sur cet appareil
+          return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+        }).then(function (sub) {
+          if (!sub) return;
+          try { localStorage.setItem(PUSH_FLAG, '1'); } catch (e) {}
+          return apiFetch('/api/push/subscribe', { method: 'POST', body: sub.toJSON() });
+        });
+      });
+    }).catch(function () { /* hors ligne : à la prochaine ouverture */ });
+  }
   function swReady() {
     return Promise.race([navigator.serviceWorker.ready, new Promise(function (_, rej) { setTimeout(function () { rej(new Error('sw')); }, 3000); })]);
   }
@@ -2334,12 +2366,14 @@
       }).then(function (sub) {
         return apiFetch('/api/push/subscribe', { method: 'POST', body: sub.toJSON() });
       }).then(function (r) {
+        if (r.ok) { try { localStorage.setItem(PUSH_FLAG, '1'); } catch (e) {} }
         showToast(r.ok ? 'Notifications activées.' : 'Activation impossible.');
         refreshPushCard();
       });
     }).catch(function () { showToast('Activation impossible.'); refreshPushCard(); });
   }
   function disablePush() {
+    try { localStorage.removeItem(PUSH_FLAG); } catch (e) {}
     swReady().then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
       if (!sub) return;
       var endpoint = sub.endpoint;
