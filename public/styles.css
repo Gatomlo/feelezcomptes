@@ -369,6 +369,7 @@ dialog { color: var(--ink); }
 .modal-form { display: flex; flex-direction: column; gap: .9rem; padding: 1.25rem 1.4rem; max-height: 85vh; overflow-y: auto; }
 .modal-form label { display: flex; flex-direction: column; gap: .35rem; font-size: .85rem; color: var(--muted); }
 .modal-actions { display: flex; justify-content: flex-end; gap: .6rem; flex-wrap: wrap; margin-top: .3rem; }
+.budget-draft-actions[hidden] { display: none; }
 .card-title { margin: 0; font-family: var(--display); font-size: 18px; font-weight: 700; }
 .btn-secondary { border: 1px solid var(--line); background: transparent; color: var(--ink-soft); border-radius: 12px; min-height: 42px; padding: 0 16px; font-weight: 700; font-size: 14px; }
 .btn-danger { border: 0; background: var(--critical); color: var(--accent-ink); border-radius: 12px; min-height: 42px; padding: 0 16px; font-weight: 800; font-size: 14px; }

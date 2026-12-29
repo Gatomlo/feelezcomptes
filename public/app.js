@@ -102,6 +102,9 @@
   var openSheet = null;          // id de la feuille (dialog) à rouvrir après un re-rendu
   var statsMonthKey = null;
   var statsBy = 'budget';
+  // Montants de budget saisis mais pas encore validés ('AAAA-MM|id' → { amount, weeks }) ;
+  // weeks = null : répartition automatique du total.
+  var budgetDrafts = {};
 
   function requestConfirm(message, action, onClose, extra, mainLabel) {
     pendingConfirmMessage = message;
@@ -2107,6 +2110,10 @@
   function renderEnvelopeConfigCard(env, monthKey) {
     var eph = !!env.ephemeral;
     var ephAttr = eph ? ' data-ephemeral="true"' : '';
+    var draft = budgetDrafts[monthKey + '|' + env.id];
+    var draftAmount = draft ? draft.amount : env.amount;
+    var draftWeeks = !draft ? env.weeks
+      : (draft.weeks && draft.weeks.length === env.weeks.length ? draft.weeks : autoSplit(draft.amount, env.weeks.length));
     var weekRows = env.weeks.map(function (planned, idx) {
       var spent = env.spentByWeek[idx];
       var pct = planned > 0 ? Math.min(100, Math.round((spent / planned) * 100)) : (spent > 0 ? 100 : 0);
@@ -2114,7 +2121,7 @@
       var status = over ? 'critical' : (pct >= 80 ? 'warning' : 'good');
       return '<div class="week-row"><span class="week-label">Sem. ' + (idx + 1) + '</span>' +
         '<div class="week-bar-track"><div class="week-bar-fill week-' + status + '" style="width:' + pct + '%"></div></div>' +
-        '<span class="week-figures"><span class="mono' + (over ? ' amount-critical' : '') + '">' + fmt(spent) + '</span> / <input type="number" step="0.01" class="amount-input amount-input-sm" value="' + planned + '" data-field="envelope-week-amount" data-id="' + env.id + '" data-week="' + idx + '"' + ephAttr + '>' +
+        '<span class="week-figures"><span class="mono' + (over ? ' amount-critical' : '') + '">' + fmt(spent) + '</span> / <input type="number" step="0.01" class="amount-input amount-input-sm" value="' + draftWeeks[idx] + '" data-focus-key="week-' + env.id + '-' + idx + '" data-field="envelope-week-amount" data-id="' + env.id + '" data-week="' + idx + '"' + ephAttr + '>' +
         '</span></div>';
     }).join('');
     return '<article class="envelope-card' + (eph ? ' envelope-card-ephemeral' : '') + '"><div class="envelope-flap"></div><div class="envelope-body">' +
@@ -2131,9 +2138,13 @@
       '</div>' +
       (colorGridOpenFor === 'env-' + env.id ? renderColorGrid(tagColor(env.id, monthKey), eph ? 'set-ephemeral-envelope-color-swatch' : 'set-envelope-color-swatch', env.id) : '') +
       '<div class="envelope-amount-row"><span class="field-label">Budget du mois' + (eph ? ' (éphémère)' : '') + '</span>' +
-      '<input type="number" step="0.01" min="0" class="amount-input" value="' + env.amount + '" data-field="envelope-amount" data-id="' + env.id + '"' + ephAttr + '></div>' +
+      '<input type="number" step="0.01" min="0" class="amount-input" value="' + draftAmount + '" data-focus-key="amount-' + env.id + '" data-field="envelope-amount" data-id="' + env.id + '"' + ephAttr + '></div>' +
       '<label class="fixed-check-row" style="margin-top:8px"><input type="checkbox" data-field="envelope-monthly" data-id="' + env.id + '"' + ephAttr + (env.monthly ? ' checked' : '') + '><span class="fixed-check-name">Enveloppe mensuelle (sans découpage par semaine)</span></label>' +
       (env.monthly ? '' : '<div class="week-list">' + weekRows + '</div>') +
+      '<div class="modal-actions budget-draft-actions"' + (draft ? '' : ' hidden') + '>' +
+        '<button type="button" class="btn-secondary" data-action="cancel-budget" data-id="' + env.id + '">Annuler</button>' +
+        '<button type="button" class="btn-add" data-action="validate-budget" data-id="' + env.id + '"' + ephAttr + '>Valider</button>' +
+      '</div>' +
       '</div></article>';
   }
 
@@ -2770,6 +2781,8 @@
         break;
       case 'set-envelope-icon': mutate(function () { setEnvelopeIcon(id, btn.dataset.icon); iconModalTarget = null; }); break;
       case 'set-envelope-color-swatch': mutate(function () { setEnvelopeColor(id, btn.dataset.color); colorGridOpenFor = null; }); break;
+      case 'validate-budget': validateBudget(id, btn.dataset.ephemeral === 'true'); break;
+      case 'cancel-budget': delete budgetDrafts[selectedMonthKey + '|' + id]; render(); break;
       case 'move-envelope': mutate(function () { moveEnvelope(id, parseInt(btn.dataset.dir, 10)); }); break;
       case 'remove-ephemeral-envelope': mutate(function () { removeEphemeralEnvelope(selectedMonthKey, id); }); break;
       case 'set-ephemeral-envelope-icon': mutate(function () { setEphemeralEnvelopeIcon(selectedMonthKey, id, btn.dataset.icon); iconModalTarget = null; }); break;
@@ -2870,56 +2883,8 @@
       mutate(function () { setDefaultPaymentMethod(el.value); });
       return;
     }
-    if (field === 'envelope-amount') {
-      var amountValue = parseFloat(el.value);
-      if (Number.isNaN(amountValue)) return;
-      if (isEphemeral) {
-        mutate(function () { setEphemeralEnvelopeAmount(selectedMonthKey, id, amountValue); });
-        return;
-      }
-      var amountTargets = futureMonthsWithSameWeeks(selectedMonthKey);
-      if (!amountTargets.length) {
-        mutate(function () { setMonthEnvelopeAmount(selectedMonthKey, id, amountValue); });
-        return;
-      }
-      // On applique le changement de suite (le champ doit refléter la saisie), mais on
-      // retarde la publication tant que l'utilisateur n'a pas répondu à la question de
-      // répercussion : publier tout de suite provoquerait le rechargement de cette vue
-      // (déclenché par la plateforme sur toute publication), qui fermerait la modale de
-      // confirmation avant que l'utilisateur ait pu y répondre — quel que soit son choix
-      // (ou même s'il ne répond pas), la publication a lieu une fois la modale fermée.
-      setMonthEnvelopeAmount(selectedMonthKey, id, amountValue);
-      render();
-      setTimeout(function () {
-        requestConfirm(
-          'Répercuter ce montant (' + fmt(amountValue) + ') sur les ' + amountTargets.length + ' mois suivants ayant le même nombre de semaines ?',
-          function () { amountTargets.forEach(function (k) { setMonthEnvelopeAmount(k, id, amountValue); }); commit(); },
-          commit
-        );
-      }, 0);
-      return;
-    }
-    if (field === 'envelope-week-amount') {
-      var weekIdx = parseInt(el.dataset.week, 10);
-      var weekValue = parseFloat(el.value);
-      if (Number.isNaN(weekValue)) return;
-      var weekTargets = isEphemeral ? [] : futureMonthsWithSameWeeks(selectedMonthKey);
-      if (!weekTargets.length) {
-        mutate(function () { setEnvelopeWeekAmount(selectedMonthKey, id, weekIdx, weekValue, isEphemeral); });
-        return;
-      }
-      // Voir le commentaire équivalent ci-dessus pour 'envelope-amount'.
-      setEnvelopeWeekAmount(selectedMonthKey, id, weekIdx, weekValue, isEphemeral);
-      render();
-      setTimeout(function () {
-        requestConfirm(
-          'Répercuter ce montant (' + fmt(weekValue) + ') sur les ' + weekTargets.length + ' mois suivants ayant le même nombre de semaines ?',
-          function () { weekTargets.forEach(function (k) { setEnvelopeWeekAmount(k, id, weekIdx, weekValue, isEphemeral); }); commit(); },
-          commit
-        );
-      }, 0);
-      return;
-    }
+    // Montants de budget : gérés par onBudgetInput, appliqués au bouton « Valider ».
+    if (field === 'envelope-amount' || field === 'envelope-week-amount') return;
     if (field === 'income-amount') {
       var incomeAmountValue = parseFloat(el.value);
       if (Number.isNaN(incomeAmountValue)) return;
@@ -2966,6 +2931,51 @@
       case 'weeks-count': mutate(function () { setWeeksCount(selectedMonthKey, value); }); break;
       case 'week-start-day': mutate(function () { setWeekStartDay(value); }); break;
     }
+  }
+
+  // Pas de render() pendant la saisie : on garde le champ actif et on met à jour
+  // les champs liés (total ↔ semaines) directement dans la carte.
+  function onBudgetInput(e) {
+    var el = e.target;
+    var field = el.dataset.field;
+    if (field !== 'envelope-amount' && field !== 'envelope-week-amount') return;
+    var value = parseFloat(el.value);
+    if (Number.isNaN(value)) return;
+    var card = el.closest('.envelope-card');
+    var totalInput = card.querySelector('[data-field="envelope-amount"]');
+    var weekInputs = Array.from(card.querySelectorAll('[data-field="envelope-week-amount"]'));
+    var draft = { amount: value, weeks: null };
+    if (field === 'envelope-amount') {
+      var split = autoSplit(value, weekInputs.length);
+      weekInputs.forEach(function (input, i) { input.value = split[i]; });
+    } else {
+      draft.weeks = weekInputs.map(function (input) { return parseFloat(input.value) || 0; });
+      draft.amount = Math.round(draft.weeks.reduce(function (a, b) { return a + b; }, 0) * 100) / 100;
+      totalInput.value = draft.amount;
+    }
+    budgetDrafts[selectedMonthKey + '|' + el.dataset.id] = draft;
+    card.querySelector('.budget-draft-actions').hidden = false;
+  }
+
+  function applyBudgetDraft(key, id, draft, isEphemeral) {
+    if (isEphemeral) setEphemeralEnvelopeAmount(key, id, draft.amount);
+    else setMonthEnvelopeAmount(key, id, draft.amount);
+    if (draft.weeks && draft.weeks.length === monthWeeksCountFor(key)) state.months[key].envelopeWeeks[id] = draft.weeks.slice();
+  }
+
+  function validateBudget(id, isEphemeral) {
+    var key = selectedMonthKey;
+    var draft = budgetDrafts[key + '|' + id];
+    if (!draft) return;
+    delete budgetDrafts[key + '|' + id];
+    applyBudgetDraft(key, id, draft, isEphemeral);
+    commit();
+    var targets = isEphemeral ? [] : futureMonthsWithSameWeeks(key);
+    if (!targets.length) return;
+    requestConfirm(
+      'Répercuter ce budget (' + fmt(draft.amount) + (draft.weeks ? ', avec sa répartition par semaine' : '') + ') sur les ' + targets.length + ' mois suivants ayant le même nombre de semaines ?',
+      function () { targets.forEach(function (k) { applyBudgetDraft(k, id, draft, false); }); commit(); }
+    );
   }
 
   function onSubmit(e) {
@@ -3134,6 +3144,7 @@
   appEl.addEventListener('submit', onSubmit);
   appEl.addEventListener('input', function (e) {
     e.target.classList.remove('field-error');
+    onBudgetInput(e);
     if (e.target.dataset.field === 'mv-search') { movementSearchQuery = e.target.value; render(); return; }
     if (e.target.dataset.pickerSearch) filterPicker(e.target);
   });
