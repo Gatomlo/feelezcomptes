@@ -1362,7 +1362,7 @@
         '<span class="ibox" style="--c:' + color + '">' + icon + '</span>' +
         '<span class="mv-main"><span class="mv-label">' + esc(m.label) + '</span>' +
           '<span class="mv-sub">' + (m.planned ? '<span class="tag-pill planned-pill">Planifié</span>' : '') + (tag ? '<span class="tag-pill" style="--c:' + tagColor(tag.id) + '">' + esc(tag.name) + '</span>' : '') +
-          '<span class="mv-sub-txt">' + esc(what) + ' · ' + formatDateShort(m.date) + (pay ? ' · ' + esc(pay.name) : '') + '</span></span>' +
+          '<span class="mv-sub-txt">' + esc(what) + ' · ' + formatDateShort(m.date) + (pay ? ' · <span class="emo" role="img" aria-label="' + esc(pay.name) + '" title="' + esc(pay.name) + '">' + pay.icon + '</span>' : '') + '</span></span>' +
         '</span>' +
         '<span class="mv-amt' + (inc ? ' inc' : '') + '">' + (inc ? '+' : '−') + fmt(m.amount) + '</span>' +
       '</button>' +
